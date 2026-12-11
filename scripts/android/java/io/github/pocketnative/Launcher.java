@@ -1479,6 +1479,9 @@ public final class Launcher extends Activity {
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         note.setPadding(dp(16), dp(20), dp(16), 0);
         page.addView(button("Copy game logs to Downloads", v -> copyLogs()));
+        if (getPackageName().endsWith(".test")) {
+            page.addView(button("Bring my games over from Pocket Native", v -> bringOver()));
+        }
         page.addView(note);
         devicePage.removeAllViews();
         devicePage.addView(page);
@@ -1489,6 +1492,67 @@ public final class Launcher extends Activity {
      * Android ended the app's processes lately, into Downloads as
      * pocket-native-logs.txt, to send from there.
      */
+    /**
+     * a test build beside the official app: Android lets neither read the
+     * other's games, but an AYN handheld's settings run a script as root,
+     * which can copy them. the script goes to Downloads and the handheld's
+     * settings open, where Run script as Root is at the bottom: that screen
+     * itself no app can open.
+     */
+    private void bringOver() {
+        new AlertDialog.Builder(this).setTitle("Bring my games over")
+                .setMessage("The games, saves and built code of the official Pocket Native are copied into this test app by a script the handheld runs as root. Nothing is deleted.\n\n"
+                        + "1. Tap Save and open settings.\n"
+                        + "2. Scroll to the bottom of Thor Settings.\n"
+                        + "3. Tap Run script as Root.\n"
+                        + "4. Pick Download > " + SCRIPT + ".\n"
+                        + "5. Come back here: the games are in the list.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save and open settings", (dialog, which) -> {
+                    try {
+                        android.content.ContentResolver resolver = getContentResolver();
+                        Uri downloads = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                        try {
+                            resolver.delete(downloads, android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=?", new String[] {SCRIPT});
+                        } catch (SecurityException ignored) {
+                            // one an earlier install left, which stays beside the new one
+                        }
+                        android.content.ContentValues values = new android.content.ContentValues();
+                        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, SCRIPT);
+                        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                        Uri copy = resolver.insert(downloads, values);
+                        if (copy == null) {
+                            throw new IOException("Downloads took no new file");
+                        }
+                        try (InputStream in = getAssets().open("copy-from-official.sh"); OutputStream out = resolver.openOutputStream(copy)) {
+                            byte[] buffer = new byte[1 << 16];
+                            int read;
+                            while ((read = in.read(buffer)) > 0) {
+                                out.write(buffer, 0, read);
+                            }
+                        }
+                    } catch (IOException | RuntimeException error) {
+                        Toast.makeText(this, "Could not save the script, " + error.getMessage(), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    try {
+                        startActivity(new Intent(Intent.ACTION_MAIN).setClassName("com.odin.settings", "com.ro.settings.activity.MainSettingsActivity"));
+                        Toast.makeText(this, "At the bottom: Run script as Root, then Download > " + SCRIPT, Toast.LENGTH_LONG).show();
+                    } catch (RuntimeException notThere) {
+                        // another handheld, or a firmware that names it otherwise
+                        Toast.makeText(this, "Saved to Download. Open Settings > Thor Settings > Run script as Root yourself", Toast.LENGTH_LONG).show();
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
+                        } catch (RuntimeException ignored) {
+                            // no settings to open
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private static final String SCRIPT = "pocket-native-copy-to-test.sh";
+
     private void copyLogs() {
         new Thread(() -> {
             StringBuilder text = new StringBuilder("Pocket Native " + version() + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n");

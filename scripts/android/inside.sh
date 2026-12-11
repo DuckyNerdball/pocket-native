@@ -14,6 +14,9 @@ cp -r titles /work/assets/
 # the licenses, as the kit puts them beside the program
 python3 tools/third_party.py /work/assets/THIRD_PARTY_LICENSES.txt pocket-native-android aarch64-linux-android >/dev/null
 cp LICENSE CREDITS.md assets/fonts/OFL.txt /work/assets/
+# the script that brings the official app's games over to a test build,
+# which the test app saves to Downloads for the handheld's root script runner
+cp scripts/android/copy-from-official.sh /work/assets/
 # the compiler a game is built with on the phone
 cp /work/llvm-*-android.zip /work/assets/
 label="Pocket Native"
