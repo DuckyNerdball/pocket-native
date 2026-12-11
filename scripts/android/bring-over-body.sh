@@ -27,7 +27,7 @@ exec >>"$LOG" 2>&1
 
 say() { echo "[copy] $*"; }
 
-say "version 4, $(date)"
+say "version 5, $(date)"
 say "this log: $LOG"
 say "running as: $(id)"
 say "selinux: $(getenforce 2>&1)"
@@ -102,6 +102,8 @@ say "$seen game folders found, $copied copied"
 # without them the games still show, and Build games builds them again from
 # their own copies
 private=0
+say "the official app's private files:"
+ls -la "/data/data/$SRC/files" "/data/data/$SRC/files/code" 2>&1
 if [ -d "/data/data/$SRC/files" ] && [ -d "/data/data/$DST" ]; then
     mkdir -p "/data/data/$DST/files"
     for part in code config aes_keys.txt; do
@@ -116,7 +118,11 @@ if [ -d "/data/data/$SRC/files" ] && [ -d "/data/data/$DST" ]; then
     done
     gid=$(stat -c %g "/data/data/$DST")
     chown -R "$uid:$gid" "/data/data/$DST/files" 2>&1
-    restorecon -RF "/data/data/$DST/files" 2>&1
+    # the label the app's own files carry, its categories with it: a plain
+    # restorecon leaves those out, and the app may not open such a file
+    label=$(stat -c %C "/data/data/$DST" 2>/dev/null)
+    [ -n "$label" ] && chcon -R "$label" "/data/data/$DST/files" 2>&1
+    say "private folder labelled $label"
     ls -la "/data/data/$DST/files" "/data/data/$DST/files/code" 2>&1
 else
     say "the apps' private folders are closed to this script:"
