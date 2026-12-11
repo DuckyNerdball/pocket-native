@@ -1,11 +1,13 @@
 # builds the Android test app, io.github.pocketnative.test, which installs
-# beside the official one, on every push to a branch other than main, and
-# puts the apk on the "test-build" release for downloading on the device.
+# beside the official one, on every push to the thor branch, and puts the
+# apk on the "test-build" release for downloading on the device. one branch
+# only: the signing key is kept in a cache, which belongs to the branch that
+# made it, and an apk signed with another key does not install over this one.
 name: test apk
 
 on:
   push:
-    branches-ignore: [main]
+    branches: [thor]
   workflow_dispatch:
 
 permissions:
