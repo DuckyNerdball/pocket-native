@@ -232,10 +232,17 @@ impl Device for Alsa {
     }
 }
 
-/// how much sound AAudio keeps queued, in seconds: a phone's scheduler
-/// holds a thread up longer than a handheld's, and less ran the device dry.
+/// how much sound AAudio keeps queued at least, in seconds: a phone's
+/// scheduler holds a thread up longer than a handheld's, and less ran the
+/// device dry.
 #[cfg(target_os = "android")]
 const AAUDIO_TARGET: f64 = 0.1;
+
+/// how much more than one of the device's bursts is kept queued, in seconds.
+/// a device taking a tenth of a second at a time, as the AYN Thor's does,
+/// ran dry at every burst with less than a burst waiting for it.
+#[cfg(target_os = "android")]
+const AAUDIO_OVER_A_BURST: f64 = 0.05;
 
 /// the sound through AAudio at the device's own rate, which the title's is
 /// resampled to here: a stream at the title's rate would have the system
@@ -249,6 +256,13 @@ struct AAudio {
     at: f64,
     last: [f32; 2],
     out: Vec<[i16; 2]>,
+    /// how much is kept queued, in seconds, and in the device's frames.
+    target: f64,
+    hold: i64,
+    /// the device's count of the times it ran dry when last looked at, and
+    /// whether it has only just started or started again.
+    runs: i32,
+    fresh: bool,
 }
 
 #[cfg(target_os = "android")]
@@ -262,8 +276,9 @@ impl AAudio {
                 .channel_count(2)
                 .sharing_mode(AudioSharingMode::Shared)
                 .performance_mode(AudioPerformanceMode::None)
-                // room for twice the target at the usual 48 kHz
-                .buffer_capacity_in_frames((AAUDIO_TARGET * 2.0 * 48_000.0) as i32)
+                // room for twice the target at the usual 48 kHz, the target
+                // of a device with bursts as long as a tenth of a second
+                .buffer_capacity_in_frames(((0.1 + AAUDIO_OVER_A_BURST) * 2.0 * 48_000.0) as i32)
                 .open_stream()
         });
         let stream = match opened {
@@ -278,17 +293,30 @@ impl AAudio {
         // the sound to fill it for ever
         let burst = stream.frames_per_burst().max(64);
         let rate = stream.sample_rate().max(1) as f64;
-        let wanted = ((AAUDIO_TARGET * 2.0 * rate) as u32).div_ceil(burst as u32).max(2) as i32 * burst;
+        // a burst and a little more waiting at least: the device takes a
+        // whole burst at a time, and one it cannot have in full is a gap
+        let mut target = (burst as f64 / rate + AAUDIO_OVER_A_BURST).max(AAUDIO_TARGET);
+        let wanted = ((target * 2.0 * rate) as u32).div_ceil(burst as u32).max(2) as i32 * burst;
         // the size set comes back as an error from the ndk crate, which takes
         // any result but 0 for one, so it is read back instead
         let _ = stream.set_buffer_size_in_frames(wanted);
         let size = stream.buffer_size_in_frames();
+        // a buffer that came smaller holds half of itself at most
+        if size > 0 {
+            target = target.min(size as f64 / 2.0 / rate);
+        }
         if let Err(error) = stream.request_start() {
             log::warn!("could not start AAudio, playing without sound, {error:?}");
             return None;
         }
-        log::info!("sound through AAudio at {rate} Hz, {burst} frames a burst, a buffer of {size} of {} frames, {:?}", stream.buffer_capacity_in_frames(), stream.performance_mode());
-        Some(AAudio { step: AUDIO_SAMPLE_RATE / rate as f64, stream, at: 0.0, last: [0.0; 2], out: Vec::new() })
+        log::info!(
+            "sound through AAudio at {rate} Hz, {burst} frames a burst, a buffer of {size} of {} frames, {:.0} ms kept queued, {:?}",
+            stream.buffer_capacity_in_frames(),
+            target * 1000.0,
+            stream.performance_mode()
+        );
+        let hold = (target * rate) as i64;
+        Some(AAudio { step: AUDIO_SAMPLE_RATE / rate as f64, stream, at: 0.0, last: [0.0; 2], out: Vec::new(), target, hold, runs: 0, fresh: true })
     }
 }
 
@@ -300,7 +328,7 @@ impl Device for AAudio {
     }
 
     fn target(&self) -> f64 {
-        AAUDIO_TARGET
+        self.target
     }
 
     fn underruns(&self) -> i32 {
@@ -309,6 +337,7 @@ impl Device for AAudio {
 
     fn idle(&mut self, idle: bool) {
         let _ = if idle { self.stream.request_pause() } else { self.stream.request_start() };
+        self.fresh |= !idle;
     }
 
     fn write(&mut self, frames: &[[i16; 2]]) {
@@ -323,6 +352,21 @@ impl Device for AAudio {
             }
             self.at -= 1.0;
             self.last = next;
+        }
+        // starting, and after the device ran dry, silence first up to what
+        // is kept queued: the sound then sits that far behind, where the
+        // pacer leaves it, rather than under a burst, dry at every one
+        let runs = self.stream.x_run_count();
+        if std::mem::take(&mut self.fresh) || runs != self.runs {
+            self.runs = runs;
+            let queued = (self.stream.frames_written() - self.stream.frames_read()).max(0);
+            let short = (self.hold - queued - self.out.len() as i64).clamp(0, self.hold);
+            if short > 0 {
+                let silence = vec![[0i16; 2]; short as usize];
+                // SAFETY: as many frames of silence as the vector holds,
+                // interleaved stereo 16-bit as the stream was opened
+                let _ = unsafe { self.stream.write(silence.as_ptr().cast(), short as i32, 100_000_000) };
+            }
         }
         let mut done = 0;
         while done < self.out.len() {
