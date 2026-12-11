@@ -1,42 +1,39 @@
 #!/system/bin/sh
-# Copies the games, saves, built game code and settings of the official
-# Pocket Native app into "Pocket Native (test)", so the test app shows the
-# same games without building them again.
-#
-# Run as root: Settings > Thor Settings > Run script as Root, at the bottom.
+# The body of pn-bring-over.sh: copies the games, saves, built game code and
+# settings of the official Pocket Native app into "Pocket Native (test)".
 # It only reads from the official app and only writes into the test app.
-# Nothing is deleted. Open "Pocket Native (test)" once before running this.
 #
-# Everything it does and every error goes to a log in the Download folder:
-#   Download/pocket-native-copy-log.txt
-# Open it from a file manager's own view of the storage (Files > the
-# handheld's name > Download), not from the "Downloads" shortcut.
+# AYN's Run script as Root does not run a file as a script: it hands the file
+# to its root service a line at a time, each line a command of its own, with
+# no variables kept between them. So pn-bring-over.sh is one short command
+# line that writes this body out whole and runs it, and holds this body as
+# comment lines, which do nothing when they are handed over one by one.
+# inside.sh puts the two together.
 
 SRC=io.github.pocketnative
 DST=io.github.pocketnative.test
-# the log goes through the shared storage's own door, /sdcard, so that file
-# managers list it at once: a file put in behind it shows only after a scan.
-# where that door is shut to this script, behind it, then in /data/local/tmp
-LOG=
-for place in /sdcard/Download /storage/emulated/0/Download /data/media/0/Download /data/local/tmp; do
-    mkdir -p "$place" 2>/dev/null
-    if : 2>/dev/null >"$place/pocket-native-copy-log.txt"; then
-        LOG="$place/pocket-native-copy-log.txt"
+NAME=pn-bring-over-log.txt
+
+# the log, added to wherever it can be written: through the shared storage's
+# own door first, where file managers list it at once
+LOG=/data/local/tmp/$NAME
+for place in /sdcard/Download /storage/emulated/0/Download /data/media/0/Download; do
+    if echo "[copy] the script's body started, $(date)" >>"$place/$NAME" 2>/dev/null; then
+        LOG="$place/$NAME"
         break
     fi
 done
-if [ -n "$LOG" ]; then
-    exec >"$LOG" 2>&1
-    chmod 664 "$LOG" 2>/dev/null
-fi
+exec >>"$LOG" 2>&1
 
 say() { echo "[copy] $*"; }
 
-say "version 3, $(date)"
+say "version 4, $(date)"
 say "this log: $LOG"
 say "running as: $(id)"
 say "selinux: $(getenforce 2>&1)"
 say "device: $(getprop ro.product.model) build $(getprop ro.build.display.id)"
+# a folder an earlier version of this script left behind by mistake
+rmdir /data/data/files 2>/dev/null
 
 if [ "$(id -u)" != "0" ]; then
     say "FAILED: not root. Use Settings > Thor Settings > Run script as Root"
@@ -126,11 +123,6 @@ else
     ls -ld "/data/data/$SRC" "/data/data/$SRC/files" "/data/data/$DST" 2>&1
 fi
 
-# a copy of this log where the test app can read it too
-if [ -n "$LOG" ] && [ -d "/data/media/0/Android/data/$DST/files" ]; then
-    cp "$LOG" "/data/media/0/Android/data/$DST/files/copy-log.txt" 2>/dev/null
-    chown "$uid:1078" "/data/media/0/Android/data/$DST/files/copy-log.txt" 2>/dev/null
-fi
 
 if [ "$copied" -gt 0 ] && [ "$private" -eq 0 ]; then
     say "RESULT: games and saves copied, built code not. In the test app: Build games > the games built already > build them"
@@ -141,3 +133,9 @@ elif [ "$seen" -gt 0 ]; then
 else
     say "RESULT: no games of the official app were found"
 fi
+
+# the log copied to every place a file manager might look
+for place in /sdcard/Download /storage/emulated/0/Download /data/media/0/Download; do
+    [ "$place/$NAME" = "$LOG" ] || cp "$LOG" "$place/$NAME" 2>/dev/null
+done
+chmod 666 /data/media/0/Download/$NAME 2>/dev/null

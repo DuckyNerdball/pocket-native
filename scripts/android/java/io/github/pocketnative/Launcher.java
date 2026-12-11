@@ -1508,7 +1508,8 @@ public final class Launcher extends Activity {
                         + "2. Scroll to the bottom of Thor Settings.\n"
                         + "3. Tap Run script as Root.\n"
                         + "4. Pick Download > " + SCRIPT + ".\n"
-                        + "5. Come back here: the games are in the list.")
+                        + "5. Wait a few minutes, then come back here: the games are in the list.\n\n"
+                        + "What it did is written to Download > pn-bring-over-log.txt.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save and open settings", (dialog, which) -> {
                     try {
@@ -1526,7 +1527,7 @@ public final class Launcher extends Activity {
                         if (copy == null) {
                             throw new IOException("Downloads took no new file");
                         }
-                        try (InputStream in = getAssets().open("copy-from-official.sh"); OutputStream out = resolver.openOutputStream(copy)) {
+                        try (InputStream in = getAssets().open(SCRIPT); OutputStream out = resolver.openOutputStream(copy)) {
                             byte[] buffer = new byte[1 << 16];
                             int read;
                             while ((read = in.read(buffer)) > 0) {
@@ -1553,7 +1554,7 @@ public final class Launcher extends Activity {
                 .show();
     }
 
-    private static final String SCRIPT = "pocket-native-copy-to-test.sh";
+    private static final String SCRIPT = "pn-bring-over.sh";
 
     private void copyLogs() {
         new Thread(() -> {
