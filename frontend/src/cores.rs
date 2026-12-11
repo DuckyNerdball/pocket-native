@@ -56,3 +56,34 @@ pub fn keep_on_big(keep: bool) {
 
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 pub fn keep_on_big(_keep: bool) {}
+
+/// where the busy threads are and how fast their cores run, for the log:
+/// a thread on a slow core or a core held under its top clock is a slow game.
+pub fn report() -> String {
+    let clocks = clocks();
+    let mut parts = Vec::new();
+    for name in ["game", "gles", "gpu"] {
+        for thread in threads_named(&[name]) {
+            let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).unwrap_or_default();
+            // the fields after the name, which may hold spaces: the core is the 39th of the line
+            let core = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(36)).and_then(|core| core.parse::<usize>().ok());
+            let Some(core) = core else { continue };
+            let now = std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_cur_freq"))
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            let top = clocks.iter().find(|&&(c, _)| c == core).map(|&(_, clock)| clock);
+            match (now, top) {
+                (Some(now), Some(top)) => parts.push(format!("{name} on core {core} at {} of {} MHz", now / 1000, top / 1000)),
+                _ => parts.push(format!("{name} on core {core}")),
+            }
+        }
+    }
+    let heat = (0..40)
+        .filter_map(|zone| std::fs::read_to_string(format!("/sys/class/thermal/thermal_zone{zone}/temp")).ok()?.trim().parse::<i64>().ok())
+        .filter(|&temp| (20_000..130_000).contains(&temp))
+        .max();
+    if let Some(heat) = heat {
+        parts.push(format!("hottest sensor {} C", heat / 1000));
+    }
+    if parts.is_empty() { "nothing the system would say".to_owned() } else { parts.join(", ") }
+}

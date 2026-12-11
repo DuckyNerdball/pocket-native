@@ -106,6 +106,9 @@ fn apply_options(system: &mut System, game: &GameSettings, profile: &Profile, ba
     pokes
 }
 
+/// which build of the fork this is, for the log.
+const FORK: &str = "DuckyNerdball thor, 2026-12-11 c: 60 fps option, audio kept ahead, fast-core pinning, 4x, updates and mods";
+
 /// a .3ds/.cci image's title id from its header, 0 for anything else.
 fn title_id_of(path: &str) -> u64 {
     let mut header = [0u8; 0x110];
@@ -238,6 +241,15 @@ pub fn run(mut args: Vec<String>) {
     let title_id = system.title.as_ref().map_or(0, |title| title.program_id());
     let title = if profile.name.is_empty() { format!("{title_id:016X}") } else { profile.name.clone() };
     log::info!("Pocket Native {}, {title}, {} options", env!("CARGO_PKG_VERSION"), profile.options.len());
+    log::info!("build: {FORK}");
+    log::info!(
+        "settings: resolution {}x, smooth {}, frame cap {}, in-between pictures to {}, power {:?}, aspect {:?}, layout {:?}",
+        settings.resolution, settings.smooth, settings.frame_cap, settings.interpolate_to, settings.power, settings.aspect, settings.layout
+    );
+    for option in &profile.options {
+        let on = game.options.get(&option.name).copied().unwrap_or(option.default);
+        log::info!("option: {} is {}", option.name, if on { "on" } else { "off" });
+    }
     let base_drops = std::env::var("ZAKURO_DROP_DRAWS").unwrap_or_default();
     let mut pokes = apply_options(&mut system, &game, &profile, &base_drops);
     let mut probe = probing.then(|| probe::Probe::new(title_id, args.get(1).and_then(|frames| frames.parse().ok()).unwrap_or(3600)));
@@ -709,6 +721,7 @@ pub fn run(mut args: Vec<String>) {
             counted_frames = frames;
             (counted, rendered, since) = (0, 0, Instant::now());
             logs += 1;
+            log::info!("cores: {}", cores::report());
             if logs.is_multiple_of(3) {
                 read_ahead.save();
             }
