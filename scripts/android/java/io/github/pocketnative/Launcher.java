@@ -82,6 +82,8 @@ public final class Launcher extends Activity {
     private static final int ADD_PACK = 2;
     private static final int BUILD_FOLDER = 3;
     private static final int PICK_KEYS = 4;
+    private static final int ADD_UPDATE = 5;
+    private static final int ADD_MOD = 6;
     /** a shortcut's intent: the game in the "game" extra, played at once. */
     private static final String PLAY_GAME = "io.github.pocketnative.PLAY";
     private static final String RELEASES = "https://api.github.com/repos/whovian64/pocket-native/releases/latest";
@@ -142,7 +144,7 @@ public final class Launcher extends Activity {
         view.setAdapter(list);
         view.setOnItemClickListener((parent, row, position, id) -> play(games.get(position)));
         view.setOnItemLongClickListener((parent, row, position, id) -> {
-            pin(games.get(position));
+            gameMenu(games.get(position));
             return true;
         });
         page.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -178,6 +180,74 @@ public final class Launcher extends Activity {
     }
 
     /** asks the home screen, Cocoon or any other, to put a game on it. */
+    /**
+     * what a long press on a game offers: its shortcut, and its update and
+     * mods, which go in the game's own folder, where no file manager reaches:
+     * update.cia beside game.3ds, a mod's files in data/mods/<mod>/romfs.
+     */
+    private void gameMenu(File folder) {
+        List<String> items = new ArrayList<>();
+        items.add("Add to the home screen");
+        items.add("Add the game's update");
+        items.add("Add a mod or a translation");
+        if (new File(folder, "update.cia").isFile() || new File(folder, "data/mods").isDirectory()) {
+            items.add("Remove its update and mods");
+        }
+        new AlertDialog.Builder(this).setTitle(name(folder)).setItems(items.toArray(new String[0]), (dialog, which) -> {
+            prefs().edit().putString("choosing", folder.getPath()).apply();
+            if (which == 0) {
+                pin(folder);
+            } else if (which == 1) {
+                Toast.makeText(this, "Pick the update: a decrypted .cia or .cxi from your console", Toast.LENGTH_LONG).show();
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), ADD_UPDATE);
+            } else if (which == 2) {
+                Toast.makeText(this, "Pick the mod's folder: the one called romfs, or the one it is in", Toast.LENGTH_LONG).show();
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), ADD_MOD);
+            } else {
+                boolean updated = new File(folder, "update.cia").delete();
+                deleteAll(new File(folder, "data/mods"));
+                Toast.makeText(this, updated ? "Removed. Build the game again: it was built with its update" : "Removed", Toast.LENGTH_LONG).show();
+            }
+        }).show();
+    }
+
+    /** a picked folder's files as a mod of the game's: its romfs folder when it has one, else all of it. */
+    private int importMod(Uri tree, File game, Progress progress) throws IOException {
+        String root = DocumentsContract.getTreeDocumentId(tree);
+        String from = root;
+        for (Document document : children(tree, root)) {
+            if (document.folder && "romfs".equalsIgnoreCase(document.name)) {
+                from = document.id;
+            }
+        }
+        String name = root.substring(Math.max(root.lastIndexOf('/'), root.lastIndexOf(':')) + 1).replaceAll("[^A-Za-z0-9._ -]", "_");
+        if (name.isEmpty() || name.equalsIgnoreCase("romfs")) {
+            name = "mod";
+        }
+        File into = new File(game, "data/mods/" + name + "/romfs");
+        deleteAll(into);
+        return copyTree(tree, from, into, 0, progress);
+    }
+
+    private int copyTree(Uri tree, String parent, File into, int depth, Progress progress) throws IOException {
+        int count = 0;
+        if (depth > 16) {
+            return count;
+        }
+        for (Document document : children(tree, parent)) {
+            File to = new File(into, document.name);
+            if (document.folder) {
+                count += copyTree(tree, document.id, to, depth + 1, progress);
+            } else {
+                try (InputStream in = open(tree, document.id)) {
+                    copy(in, to, document.name, document.size, progress);
+                }
+                count++;
+            }
+        }
+        return count;
+    }
+
     private void pin(File folder) {
         ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
         if (shortcuts == null || !shortcuts.isRequestPinShortcutSupported()) {
@@ -886,6 +956,35 @@ public final class Launcher extends Activity {
             }
             prefs().edit().putString("build_folder", uri.toString()).apply();
             scanFolder(uri);
+        } else if (request == ADD_UPDATE || request == ADD_MOD) {
+            String choosing = prefs().getString("choosing", null);
+            if (choosing == null || !new File(choosing, "game.3ds").isFile()) {
+                return;
+            }
+            File folder = new File(choosing);
+            if (request == ADD_UPDATE) {
+                inBackground("Adding the update", progress -> {
+                    File part = new File(folder, "update.part");
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) {
+                            throw new IOException("could not open it");
+                        }
+                        copy(in, part, "the update", -1, progress);
+                    }
+                    File update = new File(folder, "update.cia");
+                    update.delete();
+                    if (!part.renameTo(update)) {
+                        part.delete();
+                        throw new IOException("could not put the update in place");
+                    }
+                    return "Added the update. Now build the game again: Build games, the games built already";
+                });
+            } else {
+                inBackground("Adding the mod", progress -> {
+                    int count = importMod(uri, folder, progress);
+                    return count == 0 ? "No files there" : "Added " + count + " files. The game uses them from its next start";
+                });
+            }
         } else if (request == PICK_KEYS) {
             inBackground("Adding", progress -> {
                 InputStream in = getContentResolver().openInputStream(uri);

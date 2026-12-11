@@ -231,6 +231,15 @@ puts in `load/textures/<title id>/`, its PNGs and `pack.json`. It needs
 the GPU drawing, and its pictures take memory, so a big pack may be too
 much for a handheld with 1 GB.
 
+## Updates, mods and translations (this fork)
+
+A game's update and its mods go in the game's own folder. On Android, hold a game in the list for the menu that adds them.
+
+- **Update.** Your console's dump of the game's update, decrypted, as `update.cia` (or `update.cxi`) beside `game.3ds`. Its code runs in place of the game's and its files are read beside the game's, as on a console. **Build the game again after adding or removing one**: code built before stays out, and the game crawls in the interpreter until it is built again.
+- **Mods and translations.** Folders of files named as the game's own are, the kind that go in `luma/titles/<title id>/romfs` on a console or in Citra's mods folder: `data/mods/<a mod>/romfs/...` in the game's folder, or `data/mods/romfs/...`. Their files take the place of the game's, and of its update's, from the game's next start, a later mod by name winning. Only files the game already has can be replaced. No rebuild needed. The game's `log.txt` says how many files were replaced.
+
+Code patches (`code.ips`) and downloadable content are not supported.
+
 ## For developers
 
 | Path | What's in it |
