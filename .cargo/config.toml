@@ -2,3 +2,10 @@
 # the A35s and A53s of most handhelds have no LSE: atomics inline, not a call
 # that asks the CPU each time
 rustflags = ["-C", "target-feature=-outline-atomics"]
+
+[target.aarch64-linux-android]
+# this fork's Android app is built for the AYN Thor's Snapdragon 8 Gen 2 and
+# phones of its years: ARMv8.2, which every one of its cores runs, with LSE
+# atomics, CRC and dot product inline. it does not start on a CPU older than
+# a Cortex-A75 or A55
+rustflags = ["-C", "target-cpu=cortex-a76"]
