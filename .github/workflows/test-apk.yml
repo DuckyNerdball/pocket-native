@@ -1,0 +1,76 @@
+# builds the Android test app, io.github.pocketnative.test, which installs
+# beside the official one, on every push to a branch other than main, and
+# puts the apk on the "test-build" release for downloading on the device.
+name: test apk
+
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: test-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # the C compiler the app packs to build games on the device: taken out
+      # of the official release's apk, build.sh checks it is the one expected
+      - name: The compiler, from the official apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          llvm=$(sed -n 's/.*String LLVM = "\(.*\)";/\1/p' scripts/android/java/io/github/pocketnative/Builder.java)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          mkdir -p /tmp/official /tmp/llvm
+          gh release download "$version" --repo whovian64/pocket-native --pattern '*.apk' --dir /tmp/official \
+            || gh release download --repo whovian64/pocket-native --pattern '*.apk' --dir /tmp/official
+          apk=$(ls /tmp/official/*.apk | head -1)
+          unzip -j -o "$apk" "assets/llvm-$llvm-android.zip" -d /tmp/llvm
+          echo "LLVM_ZIP=/tmp/llvm/llvm-$llvm-android.zip" >> "$GITHUB_ENV"
+
+      # the same key every build, so that a new apk installs over the last
+      # one and keeps its games. if this cache is ever lost the next apk
+      # needs the test app uninstalled first
+      - name: The test signing key
+        uses: actions/cache@v4
+        with:
+          path: build/.work-android/test.keystore
+          key: test-keystore-v1
+
+      - name: Cargo's downloads and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/.work-android/cargo
+            build/.work-android/target
+          key: android-cargo-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            android-cargo-${{ hashFiles('Cargo.lock') }}-
+            android-cargo-
+
+      - name: Build the test apk
+        run: bash scripts/android/build.sh --test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocket-native-test-apk
+          path: build/pocket-native-test.apk
+
+      - name: Put it on the test-build release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view test-build >/dev/null 2>&1 \
+            || gh release create test-build --prerelease --title "Test build" \
+                 --notes "The newest test apk from a branch. Installs beside the official app as Pocket Native (test)."
+          gh release upload test-build build/pocket-native-test.apk --clobber
+          gh release edit test-build --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA}. Installs beside the official app as Pocket Native (test)."
