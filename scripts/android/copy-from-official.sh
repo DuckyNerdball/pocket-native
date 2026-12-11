@@ -9,19 +9,31 @@
 #
 # Everything it does and every error goes to a log in the Download folder:
 #   Download/pocket-native-copy-log.txt
+# Open it from a file manager's own view of the storage (Files > the
+# handheld's name > Download), not from the "Downloads" shortcut.
 
 SRC=io.github.pocketnative
 DST=io.github.pocketnative.test
-LOG=/data/media/0/Download/pocket-native-copy-log.txt
-
-mkdir -p /data/media/0/Download 2>/dev/null
-exec >"$LOG" 2>&1
-chmod 664 "$LOG" 2>/dev/null
-chown 1023:1023 "$LOG" 2>/dev/null
+# the log goes through the shared storage's own door, /sdcard, so that file
+# managers list it at once: a file put in behind it shows only after a scan.
+# where that door is shut to this script, behind it, then in /data/local/tmp
+LOG=
+for place in /sdcard/Download /storage/emulated/0/Download /data/media/0/Download /data/local/tmp; do
+    mkdir -p "$place" 2>/dev/null
+    if : 2>/dev/null >"$place/pocket-native-copy-log.txt"; then
+        LOG="$place/pocket-native-copy-log.txt"
+        break
+    fi
+done
+if [ -n "$LOG" ]; then
+    exec >"$LOG" 2>&1
+    chmod 664 "$LOG" 2>/dev/null
+fi
 
 say() { echo "[copy] $*"; }
 
-say "version 2, $(date)"
+say "version 3, $(date)"
+say "this log: $LOG"
 say "running as: $(id)"
 say "selinux: $(getenforce 2>&1)"
 say "device: $(getprop ro.product.model) build $(getprop ro.build.display.id)"
@@ -112,6 +124,12 @@ if [ -d "/data/data/$SRC/files" ] && [ -d "/data/data/$DST" ]; then
 else
     say "the apps' private folders are closed to this script:"
     ls -ld "/data/data/$SRC" "/data/data/$SRC/files" "/data/data/$DST" 2>&1
+fi
+
+# a copy of this log where the test app can read it too
+if [ -n "$LOG" ] && [ -d "/data/media/0/Android/data/$DST/files" ]; then
+    cp "$LOG" "/data/media/0/Android/data/$DST/files/copy-log.txt" 2>/dev/null
+    chown "$uid:1078" "/data/media/0/Android/data/$DST/files/copy-log.txt" 2>/dev/null
 fi
 
 if [ "$copied" -gt 0 ] && [ "$private" -eq 0 ]; then
