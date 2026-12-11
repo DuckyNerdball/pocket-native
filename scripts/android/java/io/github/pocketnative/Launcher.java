@@ -887,6 +887,8 @@ public final class Launcher extends Activity {
         if (!building) {
             takeBuilt();
         }
+        // games a script put in the folder meanwhile
+        refresh();
     }
 
     /** the games built here since, taken in without a dialog, the list refreshed. */
