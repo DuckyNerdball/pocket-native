@@ -43,31 +43,66 @@ use zakuro_gpu::Overlay;
 use crate::font::{Canvas, Font};
 use crate::input::{Pad, B, FN, L1, L2, L3, R1, R2, R3, SELECT, START};
 use crate::menu::{Action, Menu, Status};
-use crate::profile::Profile;
+use crate::profile::{Poke, Profile};
 use crate::settings::{Advanced, Cursor, Dpad, GameSettings, Layout, Power, RightStick, Rotation, Settings, Stick};
 
 /// the exit code that asks the launcher to start the game again.
 const RESET: i32 = 3;
 const PANEL: (u32, u32) = (640, 480);
 
+/// the bytes the game's options keep in its memory, and every byte they
+/// know at those addresses: a byte is only written over one of these, so a
+/// version of the game that keeps something else there is left alone.
+#[derive(Default)]
+struct Pokes {
+    held: Vec<Poke>,
+    known: Vec<Poke>,
+}
+
+impl Pokes {
+    fn write(&self, system: &mut System, pokes: &[Poke]) {
+        for &(address, byte) in pokes {
+            let mut now = [0u8];
+            let knows = |value: u8| self.known.iter().any(|&known| known == (address, value));
+            if system.memory.read_bytes_quiet(address, &mut now) && now[0] != byte && knows(now[0]) {
+                system.memory.write_bytes_quiet(address, &[byte]);
+            }
+        }
+    }
+
+    /// before every frame, the game setting its own byte again at times.
+    fn hold(&self, system: &mut System) {
+        self.write(system, &self.held);
+    }
+}
+
 /// takes up the game's options: the draws they leave out, on top of
-/// ZAKURO_DROP_DRAWS, the bottom screen's rate and skipping, and the right
-/// eye's.
-fn apply_options(system: &mut System, game: &GameSettings, profile: &Profile, base: &str) {
+/// ZAKURO_DROP_DRAWS, the bottom screen's rate and skipping, the right
+/// eye's, and the bytes they keep in the game's memory.
+fn apply_options(system: &mut System, game: &GameSettings, profile: &Profile, base: &str) -> Pokes {
     let mut rules = vec![base.to_owned()];
     let mut full_rate = false;
+    let (mut pokes, mut back) = (Pokes::default(), Vec::new());
     for option in &profile.options {
         let on = game.options.get(&option.name).copied().unwrap_or(option.default);
         if !on {
             rules.extend(option.drops_when_off.iter().cloned());
         }
         full_rate |= on && option.bottom_full_rate_when_on;
+        pokes.known.extend(option.writes_when_on.iter().chain(&option.writes_when_off));
+        if on {
+            pokes.held.extend(&option.writes_when_on);
+        } else {
+            back.extend(&option.writes_when_off);
+        }
     }
     zakuro_gpu::set_drops(&rules.join(","));
     system.set_bottom_full_rate(full_rate);
     let advanced = Advanced::of(game, profile);
     system.set_skip_bottom(advanced.skip_bottom);
     system.set_skip_right_eye(advanced.skip_right_eye);
+    pokes.write(system, &back);
+    pokes
 }
 
 /// a .3ds/.cci image's title id from its header, 0 for anything else.
@@ -198,7 +233,7 @@ pub fn run(mut args: Vec<String>) {
     let title = if profile.name.is_empty() { format!("{title_id:016X}") } else { profile.name.clone() };
     log::info!("Pocket Native {}, {title}, {} options", env!("CARGO_PKG_VERSION"), profile.options.len());
     let base_drops = std::env::var("ZAKURO_DROP_DRAWS").unwrap_or_default();
-    apply_options(&mut system, &game, &profile, &base_drops);
+    let mut pokes = apply_options(&mut system, &game, &profile, &base_drops);
     let mut probe = probing.then(|| probe::Probe::new(title_id, args.get(1).and_then(|frames| frames.parse().ok()).unwrap_or(3600)));
     if probe.is_none() {
         apply_power(settings.power);
@@ -439,7 +474,7 @@ pub fn run(mut args: Vec<String>) {
                 Action::None => {}
                 Action::Redraw => menu_drawn = false,
                 Action::Changed => {
-                    apply_options(&mut system, &game, &profile, &base_drops);
+                    pokes = apply_options(&mut system, &game, &profile, &base_drops);
                     let advanced = Advanced::of(&game, &profile);
                     (most_skipped, shown_only) = (fixed_skip.unwrap_or(advanced.frame_skip), advanced.shown_only);
                     apply_power(settings.power);
@@ -621,6 +656,7 @@ pub fn run(mut args: Vec<String>) {
         }
         frame_number += 1;
 
+        pokes.hold(&mut system);
         match system.run_frame() {
             FrameOutcome::Completed => {}
             outcome => {

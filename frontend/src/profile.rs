@@ -35,7 +35,17 @@ pub struct GameOption {
     /// the bottom screen drawn with every picture while it is on.
     #[serde(default)]
     pub bottom_full_rate_when_on: bool,
+    /// bytes kept in the game's memory while it is on, each as
+    /// [address, byte], written before every frame.
+    #[serde(default)]
+    pub writes_when_on: Vec<Poke>,
+    /// bytes put back when it is turned off, written once.
+    #[serde(default)]
+    pub writes_when_off: Vec<Poke>,
 }
+
+/// a byte an option writes into the game's memory: where, and the byte.
+pub type Poke = (u32, u8);
 
 fn on_off() -> [String; 2] {
     ["Off".to_owned(), "On".to_owned()]

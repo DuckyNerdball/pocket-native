@@ -1,0 +1,10 @@
+name = "Kingdom Hearts 3D: Dream Drop Distance"
+
+# the game's own frame interval, 2 in play and 1 in its menus
+[[option]]
+name = "Frame rate"
+help = "60 fps where the game itself plays at 30. Try 30 fps if a scene runs too fast."
+values = ["30 fps", "60 fps"]
+default = true
+writes_when_on = [[0x0055BDE0, 1]]
+writes_when_off = [[0x0055BDE0, 2]]
