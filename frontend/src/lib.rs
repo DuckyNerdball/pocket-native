@@ -63,7 +63,7 @@ impl Pokes {
     fn write(&self, system: &mut System, pokes: &[Poke]) {
         for &(address, byte) in pokes {
             let mut now = [0u8];
-            let knows = |value: u8| self.known.iter().any(|&known| known == (address, value));
+            let knows = |value: u8| self.known.contains(&(address, value));
             if system.memory.read_bytes_quiet(address, &mut now) && now[0] != byte && knows(now[0]) {
                 system.memory.write_bytes_quiet(address, &[byte]);
             }
