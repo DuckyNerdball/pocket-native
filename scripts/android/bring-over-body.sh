@@ -133,9 +133,3 @@ elif [ "$seen" -gt 0 ]; then
 else
     say "RESULT: no games of the official app were found"
 fi
-
-# the log copied to every place a file manager might look
-for place in /sdcard/Download /storage/emulated/0/Download /data/media/0/Download; do
-    [ "$place/$NAME" = "$LOG" ] || cp "$LOG" "$place/$NAME" 2>/dev/null
-done
-chmod 666 /data/media/0/Download/$NAME 2>/dev/null
