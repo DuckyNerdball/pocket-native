@@ -47,6 +47,14 @@ pub fn keep_on_big(keep: bool) {
         }
         threads.iter().filter(|&&thread| libc::sched_setaffinity(thread, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0).count()
     };
+    // said once for each outcome: this runs again at every change of a setting
+    static SAID: std::sync::Mutex<Option<(bool, usize, usize)>> = std::sync::Mutex::new(None);
+    let now = Some((keep, kept, threads.len()));
+    let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *said == now {
+        return;
+    }
+    *said = now;
     if keep {
         log::info!("{kept} of {} threads kept on the fast cores {cores:?}", threads.len());
     } else {
@@ -63,7 +71,8 @@ pub fn report() -> String {
     let clocks = clocks();
     let mut parts = Vec::new();
     for name in ["game", "gles", "gpu"] {
-        for thread in threads_named(&[name]) {
+        // the first by that name: the game's other cores' threads share its
+        if let Some(thread) = threads_named(&[name]).into_iter().min() {
             let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).unwrap_or_default();
             // the fields after the name, which may hold spaces: the core is the 39th of the line
             let core = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(36)).and_then(|core| core.parse::<usize>().ok());

@@ -263,6 +263,9 @@ struct AAudio {
     /// whether it has only just started or started again.
     runs: i32,
     fresh: bool,
+    /// when silence was last put in after the device ran dry: a game running
+    /// slow runs it dry all the time, and silence each time is only more gaps.
+    topped: Option<std::time::Instant>,
 }
 
 #[cfg(target_os = "android")]
@@ -316,7 +319,7 @@ impl AAudio {
             stream.performance_mode()
         );
         let hold = (target * rate) as i64;
-        Some(AAudio { step: AUDIO_SAMPLE_RATE / rate as f64, stream, at: 0.0, last: [0.0; 2], out: Vec::new(), target, hold, runs: 0, fresh: true })
+        Some(AAudio { step: AUDIO_SAMPLE_RATE / rate as f64, stream, at: 0.0, last: [0.0; 2], out: Vec::new(), target, hold, runs: 0, fresh: true, topped: None })
     }
 }
 
@@ -357,8 +360,11 @@ impl Device for AAudio {
         // is kept queued: the sound then sits that far behind, where the
         // pacer leaves it, rather than under a burst, dry at every one
         let runs = self.stream.x_run_count();
-        if std::mem::take(&mut self.fresh) || runs != self.runs {
-            self.runs = runs;
+        let fresh = std::mem::take(&mut self.fresh);
+        let dry = runs != self.runs && self.topped.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2));
+        self.runs = runs;
+        if fresh || dry {
+            self.topped = Some(std::time::Instant::now());
             let queued = (self.stream.frames_written() - self.stream.frames_read()).max(0);
             let short = (self.hold - queued - self.out.len() as i64).clamp(0, self.hold);
             if short > 0 {

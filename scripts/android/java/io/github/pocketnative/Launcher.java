@@ -206,7 +206,13 @@ public final class Launcher extends Activity {
             } else {
                 boolean updated = new File(folder, "update.cia").delete();
                 deleteAll(new File(folder, "data/mods"));
+                if (updated) {
+                    // the code built with the update is the update's program:
+                    // run against the game without it, it would be the wrong one
+                    codeFor(folder.getName()).delete();
+                }
                 Toast.makeText(this, updated ? "Removed. Build the game again: it was built with its update" : "Removed", Toast.LENGTH_LONG).show();
+                refresh();
             }
         }).show();
     }

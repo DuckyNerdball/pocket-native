@@ -206,7 +206,7 @@ const CIA_HEADER_SIZE: u32 = 0x2020;
 /// where the executable content of a .cia starts. the header, certificates,
 /// ticket, TMD and contents each start on 64 bytes, and the contents follow
 /// in the order of the TMD's records, those the header's bitmap has.
-fn cia_executable(header: &[u8], mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>) -> Result<u64, Error> {
+fn cia_executable(header: &[u8], update: bool, mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>) -> Result<u64, Error> {
     let align = |n: u64| n.next_multiple_of(0x40);
     let bitmap = read(0x20, 0x2000)?;
     let tmd_offset = align(align(align(CIA_HEADER_SIZE as u64) + u32_at(header, 0x08) as u64) + u32_at(header, 0x0C) as u64);
@@ -222,7 +222,7 @@ fn cia_executable(header: &[u8], mut read: impl FnMut(u64, usize) -> Result<Vec<
         _ => return error("the .cia's TMD has an unknown signature"),
     };
     match be64(signature + 0x4C) >> 32 {
-        0x0004_000E => return error("this .cia is an update, not a game"),
+        0x0004_000E if !update => return error("this .cia is an update, not a game"),
         0x0004_008C => return error("this .cia is downloadable content, not a game"),
         _ => {}
     }
@@ -252,10 +252,39 @@ pub struct Title {
     /// where .code is in the dump, and how big.
     code: (u64, u64),
     pub romfs: Option<RomFs>,
+    /// the update beside the game, when there is one: the code is read from
+    /// it, at the place `code` then gives in it.
+    update: Option<Mutex<File>>,
 }
 
+/// what an update beside a game is called, as the engine's loader has it.
+const UPDATE_NAMES: [&str; 6] = ["update.cia", "update.cxi", "update.app", "update.ncch", "update.3ds", "update.cci"];
+
 impl Title {
+    /// the game at path, with the code of the update beside it when there
+    /// is one (update.cia, or .cxi, .app): the engine runs the update's
+    /// code then, as a console does, and code built from the game's own
+    /// would be another program's.
     pub fn load(path: impl AsRef<Path>) -> Result<Title, Error> {
+        let path = path.as_ref();
+        let mut title = Self::load_alone(path, false)?;
+        let beside = path.parent().and_then(|dir| UPDATE_NAMES.iter().map(|name| dir.join(name)).find(|update| update.is_file()));
+        if let Some(beside) = beside {
+            match Self::load_alone(&beside, true) {
+                Ok(update) if update.program_id as u32 == title.program_id as u32 => {
+                    eprintln!("an update beside the game, {}: its code is built", beside.display());
+                    title.exheader = update.exheader;
+                    title.code = update.code;
+                    title.update = Some(update.file);
+                }
+                Ok(update) => eprintln!("{} is another game's update ({:016X}), left out", beside.display(), update.program_id),
+                Err(error) => eprintln!("{} could not be used, the game is built without its update: {error}", beside.display()),
+            }
+        }
+        Ok(title)
+    }
+
+    fn load_alone(path: &Path, update: bool) -> Result<Title, Error> {
         let mut file = File::open(path)?;
         let read = |file: &mut File, offset: u64, len: usize| -> Result<Vec<u8>, Error> {
             let mut bytes = vec![0; len];
@@ -270,7 +299,7 @@ impl Title {
         let ncch = match &start[0x100..0x104] {
             b"NCSD" => u32_at(&start, 0x120) as u64 * MEDIA_UNIT,
             b"NCCH" => 0,
-            _ if u32_at(&start, 0) == CIA_HEADER_SIZE => cia_executable(&start, |offset, len| read(&mut file, offset, len))?,
+            _ if u32_at(&start, 0) == CIA_HEADER_SIZE => cia_executable(&start, update, |offset, len| read(&mut file, offset, len))?,
             _ => return error("not a 3DS cartridge image, .cia or executable"),
         };
         let header = read(&mut file, ncch, NCCH_HEADER_SIZE as usize)?;
@@ -316,7 +345,7 @@ impl Title {
             .ok_or(Error("the ExeFS has no .code".into()))?;
 
         let romfs = if has_romfs { read_romfs(&mut file, romfs_offset, read).ok() } else { None };
-        Ok(Title { file: Mutex::new(file), program_id, exheader, code, romfs })
+        Ok(Title { file: Mutex::new(file), program_id, exheader, code, romfs, update: None })
     }
 
     pub fn program_id(&self) -> u64 {
@@ -333,7 +362,16 @@ impl Title {
 
     /// the code, the three segments one after another, decompressed.
     pub fn code(&self) -> Result<Vec<u8>, Error> {
-        let raw = self.read(self.code.0, self.code.1 as usize)?;
+        let raw = match &self.update {
+            Some(update) => {
+                let mut file = update.lock().map_err(|_| Error("the update was left half read".into()))?;
+                let mut bytes = vec![0; self.code.1 as usize];
+                file.seek(SeekFrom::Start(self.code.0))?;
+                file.read_exact(&mut bytes)?;
+                bytes
+            }
+            None => self.read(self.code.0, self.code.1 as usize)?,
+        };
         let code = if self.exheader.compress_code { decompress(&raw)? } else { raw };
         if gba_virtual_console(&code) {
             return error("a GBA Virtual Console game: the 3DS runs these on its GBA hardware, there is no 3DS code to recompile");

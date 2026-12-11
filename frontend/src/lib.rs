@@ -107,7 +107,7 @@ fn apply_options(system: &mut System, game: &GameSettings, profile: &Profile, ba
 }
 
 /// which build of the fork this is, for the log.
-const FORK: &str = "DuckyNerdball thor, 2026-12-11 c: 60 fps option, audio kept ahead, fast-core pinning, 4x, updates and mods";
+const FORK: &str = "DuckyNerdball thor, 2026-12-11 d: 60 fps option, audio kept ahead, fast-core pinning, 4x, updates and mods";
 
 /// a .3ds/.cci image's title id from its header, 0 for anything else.
 fn title_id_of(path: &str) -> u64 {
