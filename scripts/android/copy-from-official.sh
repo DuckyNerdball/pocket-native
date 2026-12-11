@@ -3,75 +3,123 @@
 # Pocket Native app into "Pocket Native (test)", so the test app shows the
 # same games without building them again.
 #
-# Run as root: Settings > Thor Settings > Run script as Root, at the bottom. It only reads from the
-# official app and only writes into the test app. Nothing is deleted.
-# Open "Pocket Native (test)" once before running this, then close it.
+# Run as root: Settings > Thor Settings > Run script as Root, at the bottom.
+# It only reads from the official app and only writes into the test app.
+# Nothing is deleted. Open "Pocket Native (test)" once before running this.
+#
+# Everything it does and every error goes to a log in the Download folder:
+#   Download/pocket-native-copy-log.txt
 
 SRC=io.github.pocketnative
 DST=io.github.pocketnative.test
+LOG=/data/media/0/Download/pocket-native-copy-log.txt
 
-say() { echo "[pocket-native-copy] $*"; }
+mkdir -p /data/media/0/Download 2>/dev/null
+exec >"$LOG" 2>&1
+chmod 664 "$LOG" 2>/dev/null
+chown 1023:1023 "$LOG" 2>/dev/null
+
+say() { echo "[copy] $*"; }
+
+say "version 2, $(date)"
+say "running as: $(id)"
+say "selinux: $(getenforce 2>&1)"
+say "device: $(getprop ro.product.model) build $(getprop ro.build.display.id)"
 
 if [ "$(id -u)" != "0" ]; then
-    say "this needs root: use AYN Settings > Run script as Root"
+    say "FAILED: not root. Use Settings > Thor Settings > Run script as Root"
     exit 1
 fi
-if [ ! -d "/data/data/$SRC" ]; then
-    say "the official app's data is not there ($SRC)"
+
+# the test app's user id, asked three ways: its private folder may be closed
+# to this script even as root
+uid=$(stat -c %u "/data/data/$DST" 2>/dev/null)
+[ -n "$uid" ] || uid=$(stat -c %u "/data/media/0/Android/data/$DST" 2>/dev/null)
+[ -n "$uid" ] && [ "$uid" != "0" ] || uid=$(pm list packages -U "$DST" 2>/dev/null | sed -n "s/^package:$DST uid:\([0-9]*\).*/\1/p" | head -1)
+[ -n "$uid" ] && [ "$uid" != "0" ] || uid=$(dumpsys package "$DST" 2>/dev/null | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)
+if [ -z "$uid" ] || [ "$uid" = "0" ]; then
+    say "FAILED: Pocket Native (test) is not installed, or its user id could not be read"
+    say "packages seen: $(pm list packages 2>&1 | grep -i pocketnative | tr '\n' ' ')"
     exit 1
 fi
-if [ ! -d "/data/data/$DST" ]; then
-    say "install Pocket Native (test), open it once, close it, then run this again"
-    exit 1
-fi
+say "the test app runs as uid $uid"
 
 am force-stop "$SRC" 2>/dev/null
 am force-stop "$DST" 2>/dev/null
 
-uid=$(stat -c %u "/data/data/$DST")
-gid=$(stat -c %g "/data/data/$DST")
-say "the test app runs as uid $uid"
-
 # 1. the games and their saves, on the internal storage and on any card
 copied=0
+seen=0
 for root in /data/media/0 /mnt/media_rw/*; do
     from="$root/Android/data/$SRC/files/games"
     to="$root/Android/data/$DST/files/games"
+    say "looking in $from"
+    ls -ld "$root/Android/data/$SRC" "$from" 2>&1
     [ -d "$from" ] || continue
-    mkdir -p "$to"
+    ls -la "$from" 2>&1
+    mkdir -p "$to" || say "could not make $to"
     for game in "$from"/*; do
         [ -d "$game" ] || continue
         name=$(basename "$game")
-        if [ -e "$to/$name" ]; then
+        seen=$((seen + 1))
+        if [ ! -f "$game/game.3ds" ]; then
+            say "skipped $name: no game.3ds in it"
+            continue
+        fi
+        if [ -e "$to/$name/game.3ds" ]; then
             say "kept what the test app already has: $name"
             continue
         fi
-        say "copying game $name from $root (large files, this can take minutes)"
-        cp -R "$game" "$to/$name" && copied=$((copied + 1))
+        say "copying game $name (large, this can take minutes)"
+        if cp -R "$game" "$to/"; then
+            copied=$((copied + 1))
+        else
+            say "FAILED copying $name"
+        fi
     done
-    # the test app's own folder, owned as Android expects: the app's uid and
-    # the shared-storage group
-    chown -R "$uid:1078" "$root/Android/data/$DST" 2>/dev/null
-    chmod -R ug+rwX "$root/Android/data/$DST" 2>/dev/null
-    restorecon -R "$root/Android/data/$DST" 2>/dev/null
+    # the test app's own folder, owned as Android expects: the app's user id
+    # and the shared-storage group, folders passing the group on
+    chown -R "$uid:1078" "$root/Android/data/$DST" 2>&1
+    chmod -R ug+rwX "$root/Android/data/$DST" 2>&1
+    find "$root/Android/data/$DST" -type d -exec chmod g+s {} + 2>/dev/null
+    restorecon -R "$root/Android/data/$DST" 2>&1
+    say "the test app's games folder now:"
+    ls -la "$to" 2>&1
 done
-say "$copied game folders copied"
+say "$seen game folders found, $copied copied"
 
-# 2. the code built on the device, the console keys and the settings
-for part in code config aes_keys.txt; do
-    from="/data/data/$SRC/files/$part"
-    to="/data/data/$DST/files/$part"
-    [ -e "$from" ] || continue
-    if [ -d "$from" ]; then
-        mkdir -p "$to"
-        cp -R "$from/." "$to/"
-    else
-        cp "$from" "$to"
-    fi
-    say "copied $part"
-done
-chown -R "$uid:$gid" "/data/data/$DST/files"
-restorecon -RF "/data/data/$DST/files"
+# 2. the code built on the device, the console keys and the settings. these
+# are in the apps' private folders, which some firmware closes even to root:
+# without them the games still show, and Build games builds them again from
+# their own copies
+private=0
+if [ -d "/data/data/$SRC/files" ] && [ -d "/data/data/$DST" ]; then
+    mkdir -p "/data/data/$DST/files"
+    for part in code config aes_keys.txt; do
+        from="/data/data/$SRC/files/$part"
+        to="/data/data/$DST/files/$part"
+        [ -e "$from" ] || { say "the official app has no $part"; continue; }
+        if [ -d "$from" ]; then
+            mkdir -p "$to" && cp -R "$from/." "$to/" && private=$((private + 1)) && say "copied $part" || say "FAILED copying $part"
+        else
+            cp "$from" "$to" && private=$((private + 1)) && say "copied $part" || say "FAILED copying $part"
+        fi
+    done
+    gid=$(stat -c %g "/data/data/$DST")
+    chown -R "$uid:$gid" "/data/data/$DST/files" 2>&1
+    restorecon -RF "/data/data/$DST/files" 2>&1
+    ls -la "/data/data/$DST/files" "/data/data/$DST/files/code" 2>&1
+else
+    say "the apps' private folders are closed to this script:"
+    ls -ld "/data/data/$SRC" "/data/data/$SRC/files" "/data/data/$DST" 2>&1
+fi
 
-say "done. Open Pocket Native (test): the games should be listed."
-say "the official app and its data were not changed."
+if [ "$copied" -gt 0 ] && [ "$private" -eq 0 ]; then
+    say "RESULT: games and saves copied, built code not. In the test app: Build games > the games built already > build them"
+elif [ "$copied" -gt 0 ]; then
+    say "RESULT: done. Open Pocket Native (test): the games are in the list"
+elif [ "$seen" -gt 0 ]; then
+    say "RESULT: nothing new copied, see the lines above"
+else
+    say "RESULT: no games of the official app were found"
+fi
