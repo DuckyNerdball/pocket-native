@@ -701,12 +701,12 @@ pub struct Status {
 
 impl Status {
     /// none when the settings show nothing.
-    pub fn now(settings: &Settings, fps: u32, note: Option<&'static str>, building: Option<(usize, (usize, usize))>, saving: bool) -> Option<Status> {
+    pub fn now(settings: &Settings, (game, fps): (u32, u32), note: Option<&'static str>, building: Option<(usize, (usize, usize))>, saving: bool) -> Option<Status> {
         let read = |path: &str| std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<i64>().ok());
         let status = Status {
             fps: settings.show_fps.then(|| match read("/sys/class/thermal/thermal_zone0/temp") {
-                Some(milli) => format!("{fps} fps · {}°C", milli / 1000),
-                None => format!("{fps} fps"),
+                Some(milli) => format!("game {game} · {fps} fps · {}°C", milli / 1000),
+                None => format!("game {game} · {fps} fps"),
             }),
             battery: settings.show_clock.then(battery).flatten(),
             clock: settings.show_clock.then(clock),

@@ -16,6 +16,7 @@
 //! writes a report of how it went, see probe.rs.
 
 mod busy;
+mod cores;
 mod crash;
 mod font;
 mod hint;
@@ -118,6 +119,11 @@ fn title_id_of(path: &str) -> u64 {
 /// POCKET_NATIVE_POWER names a program the launcher gives for the system's
 /// CPU and GPU speeds, run with saver, balanced or performance.
 fn apply_power(power: Power) {
+    // on Android, Performance also keeps the game's and the GPU's threads
+    // on the fast cores
+    if cfg!(target_os = "android") {
+        cores::keep_on_big(matches!(power, Power::Performance));
+    }
     let Some(program) = std::env::var_os("POCKET_NATIVE_POWER") else { return };
     let mode = match power {
         Power::Saver => "saver",
@@ -271,6 +277,8 @@ pub fn run(mut args: Vec<String>) {
     // went up, and whether it is the name's
     let (mut typing, mut typing_drawn, mut naming): (Option<keyboard::Keyboard>, bool, bool) = (None, false, false);
     let (mut fps, mut last_fps, mut status, mut fps_since) = (0u32, 0u32, None, Instant::now());
+    // the frames a second the title itself made, beside those the panel showed
+    let (mut game_fps, mut fps_frames) = (0u32, 0u64);
     // since when shaders have been building, said on screen after a second
     let mut building_since: Option<Instant> = None;
     // what the screen says for a moment after a hotkey, and since when
@@ -333,6 +341,7 @@ pub fn run(mut args: Vec<String>) {
     let mut tick = 0u64;
     let mut frame_number = 0u64;
     let (mut counted_transfers, mut counted_top, mut counted_bottom, mut counted_shown) = (0u64, 0u64, 0u64, 0u64);
+    let mut counted_frames = 0u64;
     let (mut counted, mut rendered, mut since) = (0u32, 0u32, Instant::now());
     let mut busy = busy::Busy::start();
     let mut logs = 0u32;
@@ -683,9 +692,11 @@ pub fn run(mut args: Vec<String>) {
         if counted == 300 {
             let speed = 300.0 / 60.0 / since.elapsed().as_secs_f64() * 100.0;
             let (transfers, top, bottom, shown) = (system.transfers(), system.top_pictures(), system.bottom_pictures(), system.shown());
+            let frames = system.top_frames();
             let (read_us, read_bytes) = zakuro_core::services::fs::rom_reads();
             log::info!(
-                "speed {speed:.0}%, rendered {rendered} of 300 frames, {} transfers, {} top pictures, {} bottom, rom {}ms/{}KiB, {} shown, {}",
+                "speed {speed:.0}%, rendered {rendered} of 300 frames, {} the game's, {} transfers, {} top pictures, {} bottom, rom {}ms/{}KiB, {} shown, {}",
+                frames - counted_frames,
                 transfers - counted_transfers,
                 top - counted_top,
                 bottom - counted_bottom,
@@ -695,6 +706,7 @@ pub fn run(mut args: Vec<String>) {
                 busy.report()
             );
             (counted_transfers, counted_top, counted_bottom, counted_shown) = (transfers, top, bottom, shown);
+            counted_frames = frames;
             (counted, rendered, since) = (0, 0, Instant::now());
             logs += 1;
             if logs.is_multiple_of(3) {
@@ -710,6 +722,11 @@ pub fn run(mut args: Vec<String>) {
             fps += 1;
             let second = fps_since.elapsed() >= Duration::from_secs(1);
             if second {
+                if settings.show_fps {
+                    let frames = system.top_frames();
+                    game_fps = ((frames - fps_frames) as f64 / fps_since.elapsed().as_secs_f64()).round() as u32;
+                    fps_frames = frames;
+                }
                 (last_fps, fps, fps_since) = (fps, 0, Instant::now());
             }
             let said = note.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(said, _)| said);
@@ -718,7 +735,7 @@ pub fn run(mut args: Vec<String>) {
                 let building = zakuro_gpu::compiling();
                 building_since = if building > 0 { building_since.or(Some(Instant::now())) } else { None };
                 let building = building_since.filter(|since| since.elapsed() >= Duration::from_secs(1)).map(|_| (building, zakuro_gpu::compiling_stand_ins()));
-                let now = Status::now(&settings, last_fps, said, building, saving);
+                let now = Status::now(&settings, (game_fps, last_fps), said, building, saving);
                 if now != status {
                     overlay = now.as_ref().map(|now| {
                         let mut canvas = Canvas::new(&font, PANEL);

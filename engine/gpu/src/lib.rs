@@ -277,6 +277,10 @@ pub struct Gpu {
     /// display transfers into the top screen's buffers the frameskip let
     /// through, the pictures of the title's that are shown.
     pub top_pictures: u64,
+    /// frames in which the title sent the top screen a picture, drawn or
+    /// skipped: how many frames a second the title itself makes, whatever
+    /// the panel shows.
+    pub top_frames: u64,
 
     /// counters for the diagnostics overlay.
     pub command_lists: u64,
@@ -428,6 +432,7 @@ impl Gpu {
             stale: [Vec::new(), Vec::new()],
             fresh: [None, None],
             top_pictures: 0,
+            top_frames: 0,
             command_lists: 0,
             draw_calls: 0,
             fills: 0,
@@ -1489,6 +1494,7 @@ impl Gpu {
     /// other frame never sends two in a row.
     pub fn next_frame(&mut self, behind: bool, unshown: bool, most: u32) {
         self.top_sent_before = [self.top_sent_before[1], self.top_sent];
+        self.top_frames += self.top_sent as u64;
         self.top_sent = false;
         self.skip_draws = behind || (unshown && self.top_sent_before == [true, true]);
         self.keep_bottom = !behind;

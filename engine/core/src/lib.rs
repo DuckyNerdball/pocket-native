@@ -1099,6 +1099,12 @@ impl System {
         self.gpu.top_pictures
     }
 
+    /// how many frames the title sent the top screen a picture in.
+    pub fn top_frames(&mut self) -> u64 {
+        self.wait_gpu();
+        self.gpu.top_frames
+    }
+
     /// how many bottom screen pictures were drawn.
     pub fn bottom_pictures(&mut self) -> u64 {
         self.wait_gpu();

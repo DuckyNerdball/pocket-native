@@ -35,12 +35,20 @@ impl Hint {
             if manager.is_null() {
                 return None;
             }
-            let thread = libc::gettid();
-            let session = create(manager, &thread, 1, frame.as_nanos() as i64);
+            // the renderer's and the GPU's threads with the game's: they do
+            // most of a frame's work on a phone, and the system raises the
+            // clocks only for the threads a session names
+            let mut threads = vec![libc::gettid()];
+            threads.extend(crate::cores::threads_named(&["gles", "gpu"]));
+            let mut session = create(manager, threads.as_ptr(), threads.len(), frame.as_nanos() as i64);
+            if session.is_null() && threads.len() > 1 {
+                threads.truncate(1);
+                session = create(manager, threads.as_ptr(), 1, frame.as_nanos() as i64);
+            }
             if session.is_null() {
                 return None;
             }
-            log::info!("performance hints: the game thread's work told to the system each frame, against {:.1} ms", frame.as_secs_f64() * 1000.0);
+            log::info!("performance hints: a frame's work on {} threads told to the system each frame, against {:.1} ms", threads.len(), frame.as_secs_f64() * 1000.0);
             Some(Hint { session, report: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i64) -> i32>(report) })
         }
     }
