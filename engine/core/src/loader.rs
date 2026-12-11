@@ -105,13 +105,21 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         }
     } else if let Some(path) = system.config.recompiled.clone().or_else(|| installed(&system, &title)) {
         let path = if path.is_dir() { path.join(recomp_abi::library_name(title.program_id())) } else { path };
-        let opened = crate::recompiled::Library::open(&path).and_then(|library| {
-            if library.needs_fastmem() && system.memory.fastmem().is_null() {
-                Err("it was built for fastmem, which this host has no view for".to_owned())
-            } else {
-                Ok(library)
-            }
-        });
+        // code built before the game's update came is the old code: run, it
+        // would be the wrong program under the update's
+        let changed = |path: &std::path::Path| std::fs::metadata(path).and_then(|file| file.modified()).ok();
+        let stale = title.update().is_some_and(|update| matches!((changed(update.image().path()), changed(&path)), (Some(update), Some(built)) if update > built));
+        let opened = if stale {
+            Err("it was built before the game's update was added: build the game again".to_owned())
+        } else {
+            crate::recompiled::Library::open(&path).and_then(|library| {
+                if library.needs_fastmem() && system.memory.fastmem().is_null() {
+                    Err("it was built for fastmem, which this host has no view for".to_owned())
+                } else {
+                    Ok(library)
+                }
+            })
+        };
         match opened {
             Ok(library) => {
                 log::info!("running recompiled code from {}, {}", path.display(), library.describe());
@@ -132,6 +140,26 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         match system.gpu.enable_hardware_renderer(system.config.resolution) {
             Ok(name) => log::info!("drawing on {name} through OpenGL ES"),
             Err(error) => log::warn!("{error}, drawing in software"),
+        }
+    }
+
+    // the mods beside the game's data, <data>/mods/romfs and
+    // <data>/mods/<a mod>/romfs: their files over the game's RomFS, and over
+    // its update's
+    if let Some(dir) = system.config.data_dir.clone() {
+        let folders = zakuro_fs::layered::mod_folders(&dir.join("mods"));
+        if !folders.is_empty() {
+            let game = title.romfs.as_ref().and_then(|romfs| zakuro_fs::Layered::over(title.image().data(), romfs, title.ncch.romfs_size.saturating_sub(0x1000), &folders));
+            let update = title.update().and_then(|update| zakuro_fs::Layered::over(update.image().data(), update.romfs.as_ref()?, update.romfs_size.saturating_sub(0x1000), &folders));
+            for (whose, layer) in [("the game's", &game), ("its update's", &update)] {
+                if let Some(layer) = layer {
+                    log::info!("mods: {} of {whose} files replaced, from {} folders in {}", layer.replaced, folders.len(), dir.join("mods").display());
+                }
+            }
+            if game.is_none() && update.is_none() {
+                log::warn!("mods: nothing in {} is named as a file of this game's is, nothing replaced", dir.join("mods").display());
+            }
+            system.services.fs.layers = [game.map(std::sync::Arc::new), update.map(std::sync::Arc::new)];
         }
     }
 

@@ -4,6 +4,7 @@
 
 pub mod cia;
 pub mod exefs;
+pub mod layered;
 pub mod lz77;
 pub mod ncch;
 pub mod ncsd;
@@ -17,6 +18,7 @@ use memmap2::Mmap;
 
 pub use cia::Cia;
 pub use exefs::ExeFs;
+pub use layered::Layered;
 pub use ncch::{n3ds_application_memory, CodeSetInfo, ExHeader, MemoryType, NcchHeader, SystemMode};
 pub use ncsd::Ncsd;
 pub use romfs::RomFs;
@@ -116,10 +118,61 @@ pub struct Title {
     pub exefs: ExeFs,
     exefs_offset: u64,
     pub romfs: Option<RomFs>,
+    /// the game's update, when one sits beside the game.
+    update: Option<Update>,
 }
 
+/// a game's update: an executable of its own, which takes the game's place,
+/// and a RomFS of its own, which the game reads beside the one it came with.
+pub struct Update {
+    image: RomImage,
+    pub romfs: Option<RomFs>,
+    /// how long its RomFS is in the image, the hashes before the files and all.
+    pub romfs_size: u64,
+}
+
+impl Update {
+    pub fn image(&self) -> &RomImage {
+        &self.image
+    }
+}
+
+/// what an update beside a game is called: update.cia, as a console's dump
+/// of it comes, or its executable by itself.
+const UPDATE_NAMES: [&str; 6] = ["update.cia", "update.cxi", "update.app", "update.ncch", "update.3ds", "update.cci"];
+
 impl Title {
+    /// the game at path, with the update beside it when there is one: a
+    /// file called update.cia (or .cxi, .app) in the game's folder. the
+    /// update's code and settings take the game's, as on a console, and its
+    /// files are there for the game to read. a game built before its update
+    /// came has to be built again.
     pub fn load(path: impl AsRef<Path>) -> Result<Title, FsError> {
+        let path = path.as_ref();
+        let mut title = Self::load_alone(path, false)?;
+        let beside = path.parent().and_then(|dir| UPDATE_NAMES.iter().map(|name| dir.join(name)).find(|update| update.is_file()));
+        if let Some(beside) = beside {
+            match Self::load_alone(&beside, true) {
+                Ok(update) if update.ncch.program_id as u32 == title.ncch.program_id as u32 => {
+                    log::info!("an update beside the game, {}: its code runs, its files are read", beside.display());
+                    title.exheader = update.exheader;
+                    title.exefs = update.exefs;
+                    title.exefs_offset = update.exefs_offset;
+                    title.update = Some(Update { image: update.image, romfs: update.romfs, romfs_size: update.ncch.romfs_size });
+                }
+                Ok(update) => log::warn!("{} is another game's update ({:016X}), left out", beside.display(), update.ncch.program_id),
+                Err(error) => log::warn!("{} could not be used, the game runs without its update: {error}", beside.display()),
+            }
+        }
+        Ok(title)
+    }
+
+    /// the update beside the game, when there is one.
+    pub fn update(&self) -> Option<&Update> {
+        self.update.as_ref()
+    }
+
+    fn load_alone(path: &Path, update: bool) -> Result<Title, FsError> {
         let image = RomImage::open(path)?;
         let data = image.data();
 
@@ -132,7 +185,7 @@ impl Title {
             );
             ncsd.executable_partition()?.offset
         } else if Cia::detect(data) {
-            let cia = Cia::parse(data)?;
+            let cia = Cia::parse_as(data, update)?;
             log::info!("CIA archive, title {:016X}", cia.title_id);
             cia.executable.0
         } else if NcchHeader::detect(data) {
@@ -176,6 +229,7 @@ impl Title {
             exefs,
             exefs_offset,
             romfs,
+            update: None,
         })
     }
 
@@ -192,7 +246,9 @@ impl Title {
         let entry = self.exefs.find(name)?;
         let start = (self.exefs_offset + exefs::HEADER_SIZE + entry.offset) as usize;
         let end = start.checked_add(entry.size as usize)?;
-        self.image.data().get(start..end)
+        // the update's executable, where there is one, is the one that runs
+        let image = self.update.as_ref().map_or(&self.image, |update| &update.image);
+        image.data().get(start..end)
     }
 
     /// the executable image, decompressed if the exheader says it is BLZ'd.

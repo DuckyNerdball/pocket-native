@@ -30,6 +30,12 @@ impl Cia {
     }
 
     pub fn parse(data: &[u8]) -> Result<Cia, FsError> {
+        Self::parse_as(data, false)
+    }
+
+    /// parse, an update's archive taken too when update: its first content
+    /// is the game's executable as the update has it.
+    pub fn parse_as(data: &[u8], update: bool) -> Result<Cia, FsError> {
         let r = Reader::new(data);
         let align = |n: u64| n.next_multiple_of(ALIGN);
         let certificates = r.u32(0x08)? as u64;
@@ -49,6 +55,7 @@ impl Cia {
         let tmd = tmd.at(signature)?;
         let title_id = tmd.u64_be(0x4C)?;
         match title_id >> 32 {
+            0x0004_000E if update => {}
             0x0004_000E => return Err(FsError::NotAGame("an update")),
             0x0004_008C => return Err(FsError::NotAGame("downloadable content")),
             _ => {}

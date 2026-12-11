@@ -177,6 +177,11 @@ impl RomFs {
 
     /// resolves a /-separated path to a file entry.
     pub fn lookup(&self, path: &str) -> Result<FileEntry, FsError> {
+        self.lookup_at(path).map(|(_, file)| file)
+    }
+
+    /// lookup, with the entry's offset in the file table.
+    pub fn lookup_at(&self, path: &str) -> Result<(u32, FileEntry), FsError> {
         let mut dir = self.root()?;
         // an image's contents normally hang off a nameless directory under
         // the root rather than off the root itself, and a path never spells
@@ -203,8 +208,13 @@ impl RomFs {
         self.files(&dir)
             .into_iter()
             .find(|(_, f)| f.name.eq_ignore_ascii_case(file_name))
-            .map(|(_, f)| f)
             .ok_or_else(|| FsError::PathNotFound(path.to_owned()))
+    }
+
+    /// the bytes from the level-3 image's start up to its files' data: the
+    /// header and the four tables.
+    pub fn tables_len(&self) -> u64 {
+        self.header.file_data_offset as u64
     }
 
     /// absolute offset of a file's bytes in the backing image.

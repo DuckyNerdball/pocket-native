@@ -101,8 +101,11 @@ const DIRECTORY_ENTRY_SIZE: u32 = 0x228;
 /// an open file, and where its bytes come from.
 #[derive(Debug, Clone)]
 pub enum FileBacking {
-    /// a window into the loaded ROM image.
-    RomImage { offset: u64, size: u64 },
+    /// a window into the loaded ROM image, or into its update's.
+    RomImage { offset: u64, size: u64, update: bool },
+    /// a RomFS with a mod's files over it, the level-3 image at base in the
+    /// ROM image or its update's.
+    Layered { layer: std::sync::Arc<zakuro_fs::Layered>, base: u64, update: bool },
     /// a file in one of the writable archives, kept on the host.
     Host(PathBuf),
     /// read-only bytes generated in memory.
@@ -113,6 +116,7 @@ impl FileBacking {
     pub fn size(&self) -> u64 {
         match self {
             FileBacking::RomImage { size, .. } => *size,
+            FileBacking::Layered { layer, .. } => layer.size(),
             FileBacking::Host(path) => host_archive::size_of(path),
             FileBacking::Memory(data) => data.len() as u64,
         }
@@ -156,6 +160,8 @@ pub struct FsState {
     /// the tick each medium, the game's and the SD card, is busy until. a
     /// medium reads one request after another.
     pub busy_until: [u64; 2],
+    /// the mods' files over the game's RomFS, and over its update's.
+    pub layers: [Option<std::sync::Arc<zakuro_fs::Layered>>; 2],
 }
 
 impl Default for FsState {
@@ -170,6 +176,7 @@ impl Default for FsState {
             next_directory: 0,
             busy_until: [0; 2],
             priority: 0,
+            layers: [None, None],
         }
     }
 }
@@ -1060,11 +1067,17 @@ fn open_ncch_kind(system: &mut System, kind: u32) -> Option<u32> {
     let title = system.title.as_ref()?;
     match kind {
         SELF_NCCH_ROMFS | SELF_NCCH_UPDATE_ROMFS => {
-            let romfs = title.romfs.as_ref()?;
-            let size = title.ncch.romfs_size.saturating_sub(0x1000);
-            let backing = FileBacking::RomImage {
-                offset: romfs.base,
-                size,
+            // the update's own RomFS where one is installed, else the game's
+            let updated = title.update().and_then(|update| Some((update.romfs.as_ref()?, update.romfs_size))).filter(|_| kind == SELF_NCCH_UPDATE_ROMFS);
+            let update = updated.is_some();
+            let (romfs, whole) = match updated {
+                Some(updated) => updated,
+                None => (title.romfs.as_ref()?, title.ncch.romfs_size),
+            };
+            let size = whole.saturating_sub(0x1000);
+            let backing = match &system.services.fs.layers[update as usize] {
+                Some(layer) => FileBacking::Layered { layer: layer.clone(), base: romfs.base, update },
+                None => FileBacking::RomImage { offset: romfs.base, size, update },
             };
             log::debug!(
                 "fs: opened SelfNCCH RomFS at file offset 0x{:X}, {} MiB",
@@ -1126,9 +1139,27 @@ fn read_file(system: &mut System, file_id: u32, offset: u64, size: u32, dest: u3
     };
 
     match file.backing {
+        FileBacking::Layered { layer, base, update } => {
+            let Some(title) = system.title.as_ref() else {
+                return 0;
+            };
+            let image = match title.update().filter(|_| update) {
+                Some(update) => update.image(),
+                None => title.image(),
+            };
+            let original = image.data().get(base as usize..).unwrap_or(&[]);
+            let mut data = vec![0u8; size as usize];
+            let started = std::time::Instant::now();
+            let count = layer.read(original, offset, &mut data);
+            ROM_READS[0].fetch_add(started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+            ROM_READS[1].fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+            system.memory.write_bytes(dest, &data[..count]);
+            count as u32
+        }
         FileBacking::RomImage {
             offset: base,
             size: total,
+            update,
         } => {
             if offset >= total {
                 return 0;
@@ -1137,14 +1168,19 @@ fn read_file(system: &mut System, file_id: u32, offset: u64, size: u32, dest: u3
             let Some(title) = system.title.as_ref() else {
                 return 0;
             };
+            let image = match title.update().filter(|_| update) {
+                Some(update) => update.image(),
+                None => title.image(),
+            };
             let start = (base + offset) as usize;
-            let Some(slice) = title.image().data().get(start..start + count) else {
+            let Some(slice) = image.data().get(start..start + count) else {
                 log::warn!("fs: read past the end of the ROM image");
                 return 0;
             };
             // copying through a temporary keeps the borrow of title from
-            // overlapping the mutable borrow of memory.
-            {
+            // overlapping the mutable borrow of memory. the blocks read are
+            // noted for reading ahead next time, the game's own image's only
+            if !update {
                 let mut blocks = ROM_BLOCKS.lock().unwrap();
                 let (seen, order) = &mut *blocks;
                 let seen = seen.get_or_insert_with(HashSet::new);
